@@ -1,0 +1,28 @@
+---
+# SPDX-License-Identifier: GPL-2.0-only
+
+# Charge ceiling (percent) written to the SMC BCLM key. The SMC stops
+# charging at this level and runs the Mac from the adapter. It does not
+# discharge a pack that is already above it: drain it once by unplugging the
+# adapter (see the top-level README). 60% keeps the cells near 3.8 V, where a
+# pack on mains 24/7 ages slowest, and still leaves some ride-through.
+mac_battery_charge_limit: 60
+
+# Where the kernel exposes BCLM. Set per host:
+#   applesmc_t2   - T2 Macs (2018-2020) on the t2linux applesmc-t2 DKMS
+#                   module: applesmc's own battery_charge_limit attribute.
+#                   Nothing to install.
+#   applesmc_next - pre-T2 Macs on a stock kernel. Stock applesmc can't write
+#                   SMC keys, so this installs applesmc-next (DKMS; replaces
+#                   applesmc and sbs), which adds
+#                   /sys/class/power_supply/BAT0/charge_control_end_threshold.
+mac_battery_charge_limit_driver: applesmc_t2
+
+# applesmc-next, pinned by commit (tag 0.1.6, 2025-07-17). Built cleanly on
+# Ubuntu 24.04 kernels 6.8.0-149 and 6.8.0-155.
+mac_battery_applesmc_next_repo: https://github.com/c---/applesmc-next.git
+mac_battery_applesmc_next_commit: 0735046d5f982c45d696347d49ba454b4cbb323e
+# DKMS package version: the tag plus a local revision for
+# files/applesmc-next-bfcl.patch. Bump the last digit when the patch changes;
+# the role removes every other version from DKMS before installing.
+mac_battery_applesmc_next_dkms_version: "0.1.6.1"

@@ -1,0 +1,18 @@
+# Managed by Ansible (roles/mac_battery_charge_limit). Upstream's dkms.conf
+# carries AUR placeholders for the package name and version; this is the same
+# file with them filled in. The version is upstream's tag plus a local patch
+# revision (files/applesmc-next-bfcl.patch).
+PACKAGE_NAME="applesmc-next"
+PACKAGE_VERSION="{{ mac_battery_applesmc_next_dkms_version }}"
+MAKE[0]="make KVER=$kernelver"
+CLEAN="make clean"
+
+BUILT_MODULE_NAME[0]="applesmc"
+BUILT_MODULE_LOCATION[0]="applesmc"
+DEST_MODULE_LOCATION[0]="/updates"
+
+BUILT_MODULE_NAME[1]="sbs"
+BUILT_MODULE_LOCATION[1]="sbs"
+DEST_MODULE_LOCATION[1]="/updates"
+
+AUTOINSTALL="yes"

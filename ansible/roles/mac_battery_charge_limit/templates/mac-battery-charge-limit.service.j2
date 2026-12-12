@@ -1,0 +1,11 @@
+[Unit]
+Description=Cap the MacBook battery charge at {{ mac_battery_charge_limit }}% (SMC BCLM)
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/mac-battery-charge-limit.sh {{ mac_battery_charge_limit }}
+
+[Install]
+WantedBy=multi-user.target

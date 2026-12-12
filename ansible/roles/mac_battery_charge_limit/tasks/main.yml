@@ -1,0 +1,69 @@
+---
+# SPDX-License-Identifier: GPL-2.0-only
+# Cap the MacBook battery charge through the SMC BCLM key. See the top-level README.md.
+
+- name: Check the charge-limit driver setting
+  ansible.builtin.assert:
+    that:
+      - mac_battery_charge_limit_driver in ['applesmc_t2', 'applesmc_next']
+      - mac_battery_charge_limit | int >= 10
+      - mac_battery_charge_limit | int <= 100
+    fail_msg: >-
+      mac_battery_charge_limit_driver must be applesmc_t2 or applesmc_next and
+      mac_battery_charge_limit 10-100 (got {{ mac_battery_charge_limit_driver }},
+      {{ mac_battery_charge_limit }})
+
+- name: Install applesmc-next (pre-T2 Macs on the stock kernel)
+  ansible.builtin.include_tasks: applesmc_next.yml
+  when: mac_battery_charge_limit_driver == 'applesmc_next'
+
+- name: Deploy mac-battery-charge-limit script
+  ansible.builtin.copy:
+    src: mac-battery-charge-limit.sh
+    dest: /usr/local/sbin/mac-battery-charge-limit.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Deploy mac-battery-charge-limit systemd service
+  ansible.builtin.template:
+    src: mac-battery-charge-limit.service.j2
+    dest: /etc/systemd/system/mac-battery-charge-limit.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd for mac-battery-charge-limit
+
+- name: Flush handlers to reload systemd before enabling the service
+  ansible.builtin.meta: flush_handlers
+
+# Enabled for boot only: the service is a oneshot, and the next task applies
+# the limit now and reports whether it changed anything.
+- name: Enable mac-battery-charge-limit at boot
+  ansible.builtin.systemd:
+    name: mac-battery-charge-limit
+    enabled: true
+
+- name: Apply the charge limit now
+  ansible.builtin.command: /usr/local/sbin/mac-battery-charge-limit.sh {{ mac_battery_charge_limit }}
+  register: _charge_limit_apply
+  changed_when: _charge_limit_apply.stdout is search('^set:')
+
+# --- Post-deploy verification ---
+
+- name: Read the charge limit back from the SMC
+  ansible.builtin.shell: >-
+    cat /sys/class/power_supply/BAT0/charge_control_end_threshold 2>/dev/null
+    || cat /sys/bus/acpi/drivers/applesmc/*/battery_charge_limit
+  register: _charge_limit_read
+  changed_when: false
+  check_mode: false
+
+- name: Assert the SMC holds the charge limit
+  ansible.builtin.assert:
+    that:
+      - _charge_limit_read.stdout | trim == mac_battery_charge_limit | string
+    fail_msg: "BCLM reads '{{ _charge_limit_read.stdout | trim }}', expected {{ mac_battery_charge_limit }}"
+    success_msg: "BCLM = {{ _charge_limit_read.stdout | trim }}% ({{ _charge_limit_apply.stdout }})"
+  # In check mode the limit wasn't applied, so the SMC may still hold the old value.
+  when: not ansible_check_mode

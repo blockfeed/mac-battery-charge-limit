@@ -1,0 +1,15 @@
+---
+# SPDX-License-Identifier: GPL-2.0-only
+# Cap the battery charge on Intel MacBooks running Linux.
+#
+#   ansible-playbook -i inventory.example.ini site.yml
+#
+# Pre-T2 Macs need mac_battery_charge_limit_driver=applesmc_next (see the
+# example inventory); T2 Macs use the default, applesmc_t2.
+
+- name: Cap MacBook battery charge (SMC BCLM)
+  hosts: macbooks
+  gather_facts: false
+  become: true
+  roles:
+    - mac_battery_charge_limit

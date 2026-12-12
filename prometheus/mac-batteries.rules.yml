@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Prometheus alert rules for capped MacBook batteries. Needs node-exporter's
+# powersupplyclass collector (on by default) on each Mac.
+#
+# Scope the selectors to your Macs: these match every host that reports a
+# BAT0 / ADP1 power supply. Add e.g. instance=~"mac1:9100|mac2:9100" if other
+# laptops also report batteries. Thresholds assume a 60% cap: the "not held"
+# alert fires at 68% (cap + 8 points of hysteresis); move both together.
+groups:
+  - name: mac-batteries
+    rules:
+      # BCLM holds the charge at or just under the cap, so charging well above
+      # it means the SMC lost the limit (an SMC reset puts it back to 100) and
+      # the boot service didn't restore it. Above the cap *without* charging is
+      # normal: the SMC never discharges a pack that's already above it.
+      - alert: MacBatteryChargeLimitNotHeld
+        expr: |
+          (
+            node_power_supply_charge_ampere{power_supply="BAT0"}
+            / node_power_supply_charge_full{power_supply="BAT0"}
+          ) > 0.68
+          and on (instance)
+          node_power_supply_info{power_supply="BAT0", status="Charging"}
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} battery charging past its cap"
+          description: >
+            The battery on {{ $labels.instance }} is charging at
+            {{ $value | humanizePercentage }} of full, above the SMC cap.
+            Check: systemctl status mac-battery-charge-limit, and that the
+            driver's charge-limit attribute still reads the cap.
+      - alert: MacBatteryHot
+        expr: node_power_supply_temp_celsius{power_supply="BAT0"} > 45
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} battery above 45 °C"
+          description: >
+            The battery on {{ $labels.instance }} has been at
+            {{ $value | printf "%.1f" }} °C for 15 minutes. Heat swells lithium
+            cells: check the fans, the lid and the airflow, and look for a
+            bulging case or a lifting trackpad.
+      - alert: MacOnBatteryPower
+        expr: node_power_supply_online{power_supply="ADP1"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }} is running on battery"
+          description: >
+            The power adapter on {{ $labels.instance }} has been offline for
+            5 minutes. Expected while draining a pack down to the cap by hand;
+            otherwise check the adapter and cable.
+      # A driver attribute that fails to read (e.g. applesmc-next's
+      # charge_control_full_threshold on a Mac without the BFCL key) fails the
+      # whole powersupplyclass collector, and every alert above goes quiet.
+      - alert: MacPowerSupplyCollectorFailing
+        expr: node_scrape_collector_success{collector="powersupplyclass"} == 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.instance }}: node-exporter can't read power supplies"
+          description: >
+            node-exporter's powersupplyclass collector is failing on
+            {{ $labels.instance }}, so no battery metrics or alerts. Look for a
+            sysfs attribute under /sys/class/power_supply that returns an error.

@@ -1,0 +1,151 @@
+---
+# SPDX-License-Identifier: GPL-2.0-only
+# applesmc-next: applesmc and sbs with a writable BCLM, built by DKMS for
+# every kernel that has headers, so kernel updates keep it.
+
+- name: Install dkms
+  ansible.builtin.apt:
+    name: dkms
+    state: present
+
+- name: Fetch applesmc-next at the pinned commit
+  ansible.builtin.git:
+    repo: "{{ mac_battery_applesmc_next_repo }}"
+    dest: /usr/local/src/applesmc-next
+    version: "{{ mac_battery_applesmc_next_commit }}"
+  register: _asn_git
+
+- name: Copy the local patch for applesmc-next
+  ansible.builtin.copy:
+    src: applesmc-next-bfcl.patch
+    dest: /usr/local/src/applesmc-next-bfcl.patch
+    owner: root
+    group: root
+    mode: "0644"
+
+# DKMS versions registered other than the current one: dkms refuses to
+# install a second version of the same module for a kernel, so these go first.
+- name: List other applesmc-next versions registered with DKMS
+  ansible.builtin.shell: >-
+    for v in $(ls /var/lib/dkms/applesmc-next 2>/dev/null); do
+    case "$v" in [0-9]*) [ "$v" != "{{ mac_battery_applesmc_next_dkms_version }}" ] && echo "$v";; esac;
+    done; true
+  register: _asn_old_versions
+  changed_when: false
+  check_mode: false
+
+- name: Remove other applesmc-next versions from DKMS
+  ansible.builtin.shell: >-
+    dkms remove -m applesmc-next -v {{ item }} --all
+    && rm -rf /usr/src/applesmc-next-{{ item }}
+  loop: "{{ _asn_old_versions.stdout_lines }}"
+  changed_when: true
+
+# git archive, not a clone, into /usr/src, then the local patch: the DKMS
+# tree gets its own dkms.conf and patch, and the checkout stays clean for the
+# git module. A failed patch removes the half-made tree so the next run retries.
+- name: Export and patch the source into the DKMS tree
+  ansible.builtin.shell: >-
+    git -C /usr/local/src/applesmc-next archive
+    --prefix=applesmc-next-{{ mac_battery_applesmc_next_dkms_version }}/
+    {{ mac_battery_applesmc_next_commit }} Makefile LICENSE applesmc sbs
+    | tar -x -C /usr/src
+    && patch -d /usr/src/applesmc-next-{{ mac_battery_applesmc_next_dkms_version }} -p1
+    < /usr/local/src/applesmc-next-bfcl.patch
+    || { rm -rf /usr/src/applesmc-next-{{ mac_battery_applesmc_next_dkms_version }}; exit 1; }
+  args:
+    creates: /usr/src/applesmc-next-{{ mac_battery_applesmc_next_dkms_version }}/Makefile
+
+- name: Write the DKMS config
+  ansible.builtin.template:
+    src: dkms.conf.j2
+    dest: /usr/src/applesmc-next-{{ mac_battery_applesmc_next_dkms_version }}/dkms.conf
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Register applesmc-next with DKMS
+  ansible.builtin.command: dkms add -m applesmc-next -v {{ mac_battery_applesmc_next_dkms_version }}
+  args:
+    creates: /var/lib/dkms/applesmc-next/{{ mac_battery_applesmc_next_dkms_version }}/source
+
+- name: List kernels that have headers
+  ansible.builtin.shell: >-
+    for d in /lib/modules/*/build; do
+    [ -e "$d/Makefile" ] && basename "$(dirname "$d")";
+    done; true
+  register: _asn_kernels
+  changed_when: false
+  check_mode: false
+
+- name: Build and install applesmc-next for each kernel with headers
+  ansible.builtin.shell: >-
+    if dkms status -m applesmc-next -v {{ mac_battery_applesmc_next_dkms_version }} -k {{ item }}
+    | grep -q ': installed'; then echo DKMS_PRESENT;
+    else dkms install -m applesmc-next -v {{ mac_battery_applesmc_next_dkms_version }} -k {{ item }}
+    && echo DKMS_INSTALLED; fi
+  loop: "{{ _asn_kernels.stdout_lines }}"
+  register: _asn_install
+  changed_when: _asn_install.stdout_lines | last == 'DKMS_INSTALLED'
+
+# Swap the running modules only when the loaded ones aren't the DKMS build.
+- name: Compare the loaded applesmc and sbs with the installed ones
+  ansible.builtin.shell: >-
+    swap=no; for m in applesmc sbs; do
+    loaded=$(cat /sys/module/$m/srcversion 2>/dev/null);
+    installed=$(modinfo -F srcversion $m);
+    echo "$m loaded=${loaded:-none} installed=$installed";
+    [ "$loaded" != "$installed" ] && swap=yes;
+    done; echo "swap=$swap"
+  register: _asn_srcversion
+  changed_when: false
+  check_mode: false
+
+- name: Collect service facts (is mac-fan-control on this host)
+  ansible.builtin.service_facts:
+  when: "'swap=yes' in _asn_srcversion.stdout_lines"
+
+- name: Load the applesmc-next modules in place of the running ones
+  when: "'swap=yes' in _asn_srcversion.stdout_lines"
+  block:
+    # mac-fan-control writes applesmc's fan files; stop it while applesmc is
+    # gone. The SMC runs the fans on its own curve meanwhile.
+    - name: Stop mac-fan-control during the module swap
+      ansible.builtin.systemd:
+        name: mac-fan-control
+        state: stopped
+      when: "'mac-fan-control.service' in ansible_facts.services"
+
+    # applesmc-next's applesmc needs its own sbs (sbs_hook_register), so
+    # unload applesmc first, then sbs, and load them back in reverse.
+    - name: Reload applesmc and sbs from the DKMS build
+      ansible.builtin.shell: >-
+        if [ -d /sys/module/applesmc ]; then modprobe -r applesmc || exit 1; fi;
+        if [ -d /sys/module/sbs ]; then modprobe -r sbs || exit 1; fi;
+        modprobe sbs && modprobe applesmc
+      changed_when: true
+  always:
+    - name: Start mac-fan-control again
+      ansible.builtin.systemd:
+        name: mac-fan-control
+        state: started
+      when: "'mac-fan-control.service' in ansible_facts.services"
+
+- name: Read the loaded module versions again
+  ansible.builtin.shell: >-
+    for m in applesmc sbs; do
+    echo "$m $(cat /sys/module/$m/srcversion 2>/dev/null || echo none) $(modinfo -F srcversion $m)";
+    done
+  register: _asn_srcversion_after
+  changed_when: false
+  check_mode: false
+
+- name: Assert the running applesmc and sbs are the DKMS build
+  ansible.builtin.assert:
+    that:
+      - item.split()[1] == item.split()[2]
+    fail_msg: "{{ item.split()[0] }}: loaded {{ item.split()[1] }}, installed {{ item.split()[2] }}"
+    quiet: true
+  loop: "{{ _asn_srcversion_after.stdout_lines }}"
+  # In check mode nothing was installed or swapped, so there is nothing to assert.
+  when: not ansible_check_mode

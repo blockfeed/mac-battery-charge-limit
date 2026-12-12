@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Re-applies the SMC battery charge ceiling at every boot: an SMC reset puts
+# BCLM back to 100. Set the limit in /etc/default/mac-battery-charge-limit
+# (CHARGE_LIMIT=60). The script waits up to 60 s for the driver's attribute.
+[Unit]
+Description=Cap the MacBook battery charge (SMC BCLM)
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=CHARGE_LIMIT=60
+EnvironmentFile=-/etc/default/mac-battery-charge-limit
+ExecStart=/usr/local/sbin/mac-battery-charge-limit.sh ${CHARGE_LIMIT}
+
+[Install]
+WantedBy=multi-user.target

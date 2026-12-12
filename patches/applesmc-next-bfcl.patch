@@ -1,0 +1,53 @@
+From: blockfeed <blockfeed@users.noreply.github.com>
+Subject: [PATCH] applesmc: create charge_control_full_threshold only when BFCL exists
+
+SPDX-License-Identifier: GPL-2.0-only
+(This patch modifies applesmc-next's applesmc.c, which is GPL-2.0-only, so
+the patch carries the same license.)
+
+applesmc_battery_add() always creates charge_control_full_threshold, which
+reads and writes the SMC key BFCL (the charge level at which the charge LED
+shows full). Some Macs have no BFCL key: the MacBookPro14,3 is one, and
+upstream issues #3 (MacBook Air 2012) and #18 (MacBookAir6,2, "BFCL: read arg
+fail") look like the same thing. On those Macs every read of the attribute
+fails with EIO.
+
+That is more than log noise. prometheus node-exporter's powersupplyclass
+collector (1.8.2) fails as a whole on any read error, so the host loses every
+node_power_supply_* metric (battery, adapter, charge), not just this one.
+
+Create the attribute only when applesmc_has_key() finds BFCL. Removing it on
+battery removal is unchanged: device_remove_file() on an attribute that was
+never created is harmless.
+
+Tested on a MacBookPro14,3 (Ubuntu 24.04, kernels 6.8.0-149 and 6.8.0-155),
+applesmc-next 0.1.6 (commit 0735046d5f982c45d696347d49ba454b4cbb323e).
+---
+diff --git a/applesmc/applesmc.c b/applesmc/applesmc.c
+index af69736..daac997 100644
+--- a/applesmc/applesmc.c
++++ b/applesmc/applesmc.c
+@@ -1287,6 +1287,8 @@ static int applesmc_battery_add(struct power_supply *battery, struct acpi_batter
+ static int applesmc_battery_add(struct power_supply *battery)
+ #endif
+ {
++	bool has_full = false;
++
+ 	pr_debug("Battery added: %s\n", battery->desc->name);
+ 
+ 	if (device_create_file(&battery->dev,
+@@ -1297,7 +1299,13 @@ static int applesmc_battery_add(struct power_supply *battery)
+ 	    &dev_attr_charge_control_end_threshold))
+ 		goto out_start;
+ 
+-	if (device_create_file(&battery->dev,
++	/*
++	 * Only when the SMC has BFCL (MacBookPro14,3 doesn't): without the key
++	 * every read fails with EIO, which fails node-exporter's whole
++	 * powersupplyclass collector.
++	 */
++	if (applesmc_has_key(CHARGE_FULL_KEY, &has_full) == 0 && has_full &&
++	    device_create_file(&battery->dev,
+ 	    &dev_attr_charge_control_full_threshold))
+ 		goto out_end;
+ 
