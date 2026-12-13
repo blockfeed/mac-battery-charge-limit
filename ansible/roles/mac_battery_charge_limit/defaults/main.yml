@@ -18,6 +18,13 @@ mac_battery_charge_limit: 60
 #                   /sys/class/power_supply/BAT0/charge_control_end_threshold.
 mac_battery_charge_limit_driver: applesmc_t2
 
+# upower's action at critical battery (PercentageAction, 2% by default). The
+# Ubuntu default is HybridSleep: a server that sleeps stays down until someone
+# wakes it, and where the sleep targets are masked the request fails and the
+# pack runs flat into a hard power-off. PowerOff shuts down cleanly and needs
+# no AllowRiskyCriticalPowerAction.
+mac_battery_critical_power_action: PowerOff
+
 # applesmc-next, pinned by commit (tag 0.1.6, 2025-07-17). Built cleanly on
 # Ubuntu 24.04 kernels 6.8.0-149 and 6.8.0-155.
 mac_battery_applesmc_next_repo: https://github.com/c---/applesmc-next.git

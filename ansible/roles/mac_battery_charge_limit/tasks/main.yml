@@ -49,6 +49,58 @@
   register: _charge_limit_apply
   changed_when: _charge_limit_apply.stdout is search('^set:')
 
+# --- Critical-battery action ---
+# upower 1.91 (Ubuntu 26.04) reads /etc/UPower/UPower.conf.d/, which the
+# package creates; 1.90.x (Ubuntu 24.04) reads only UPower.conf, so there the
+# key is edited in place. UPower.conf is a conffile: apt keeps the edit on an
+# upgrade (the Ansible apt module defaults to force-confold).
+
+- name: Check for the upower drop-in directory
+  ansible.builtin.stat:
+    path: /etc/UPower/UPower.conf.d
+  register: _upower_confd
+
+- name: Set the critical-battery action (drop-in)
+  ansible.builtin.copy:
+    dest: /etc/UPower/UPower.conf.d/50-critical-power-action.conf
+    content: |
+      # Managed by Ansible (mac_battery_charge_limit)
+      [UPower]
+      CriticalPowerAction={{ mac_battery_critical_power_action }}
+    owner: root
+    group: root
+    mode: "0644"
+  when: _upower_confd.stat.isdir | default(false)
+  notify: Restart upower
+
+- name: Set the critical-battery action (UPower.conf)
+  ansible.builtin.lineinfile:
+    path: /etc/UPower/UPower.conf
+    regexp: '^CriticalPowerAction='
+    line: "CriticalPowerAction={{ mac_battery_critical_power_action }}"
+  when: not (_upower_confd.stat.isdir | default(false))
+  notify: Restart upower
+
+# upower.service is D-Bus activated and ships disabled on Ubuntu; on a headless
+# install nothing may start it. No daemon, no critical action: the pack just
+# runs flat. Its [Install] says WantedBy=graphical.target, which a server
+# booting to multi-user.target never reaches, so hook it in there directly.
+- name: Start upower at boot (multi-user.target)
+  ansible.builtin.file:
+    src: /usr/lib/systemd/system/upower.service
+    dest: /etc/systemd/system/multi-user.target.wants/upower.service
+    state: link
+    owner: root
+    group: root
+
+- name: Flush handlers to restart upower before verifying
+  ansible.builtin.meta: flush_handlers
+
+- name: Start upower now
+  ansible.builtin.systemd:
+    name: upower
+    state: started
+
 # --- Post-deploy verification ---
 
 - name: Read the charge limit back from the SMC
@@ -66,4 +118,27 @@
     fail_msg: "BCLM reads '{{ _charge_limit_read.stdout | trim }}', expected {{ mac_battery_charge_limit }}"
     success_msg: "BCLM = {{ _charge_limit_read.stdout | trim }}% ({{ _charge_limit_apply.stdout }})"
   # In check mode the limit wasn't applied, so the SMC may still hold the old value.
+  when: not ansible_check_mode
+
+- name: Read the effective critical-battery action
+  ansible.builtin.shell: >-
+    cat /etc/UPower/UPower.conf /etc/UPower/UPower.conf.d/*.conf 2>/dev/null
+    | grep '^CriticalPowerAction=' | tail -n 1
+  register: _critical_action_read
+  changed_when: false
+  check_mode: false
+
+- name: Assert upower powers off at critical battery
+  ansible.builtin.assert:
+    that:
+      - _critical_action_read.stdout | trim == 'CriticalPowerAction=' ~ mac_battery_critical_power_action
+    fail_msg: "upower reads '{{ _critical_action_read.stdout | trim }}', expected CriticalPowerAction={{ mac_battery_critical_power_action }}"
+  when: not ansible_check_mode
+
+- name: Check upower is running
+  ansible.builtin.command: systemctl is-active upower
+  register: _upower_active
+  changed_when: false
+  check_mode: false
+  failed_when: _upower_active.stdout != 'active'
   when: not ansible_check_mode

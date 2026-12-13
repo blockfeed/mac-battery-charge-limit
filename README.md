@@ -16,7 +16,7 @@ stops holding. This repository has all three:
 | `systemd/mac-battery-charge-limit.service` | Runs the script at every boot. An SMC reset puts BCLM back to 100 |
 | `install-applesmc-next.sh` | For pre-T2 Macs: builds [applesmc-next](https://github.com/c---/applesmc-next) with DKMS (plus the patch below) and swaps it in for the stock `applesmc`, which can't write SMC keys |
 | `patches/applesmc-next-bfcl.patch` | Fixes applesmc-next on Macs without the `BFCL` SMC key, where it otherwise breaks node-exporter's battery metrics |
-| `ansible/` | An Ansible role and playbook that does all of the above, idempotently, with read-back checks |
+| `ansible/` | An Ansible role and playbook that does all of the above, idempotently, with read-back checks, and makes upower power off (not sleep) at critical battery |
 | `prometheus/mac-batteries.rules.yml` | Alerts: charging past the cap, battery hot, running on battery, battery metrics missing |
 
 Why 60%: lithium cells held at about 3.8 V per cell age slowest. 60% is close
@@ -80,10 +80,34 @@ Variables (`roles/mac_battery_charge_limit/defaults/main.yml`):
 |---|---|---|
 | `mac_battery_charge_limit` | `60` | The cap, 10-100 |
 | `mac_battery_charge_limit_driver` | `applesmc_t2` | `applesmc_t2` or `applesmc_next` (pre-T2) |
+| `mac_battery_critical_power_action` | `PowerOff` | upower's `CriticalPowerAction`, see below |
 | `mac_battery_applesmc_next_commit` | tag 0.1.6 | applesmc-next commit to build |
 | `mac_battery_applesmc_next_dkms_version` | `0.1.6.1` | DKMS version: the tag plus a patch revision. Bump the last digit when the patch changes; the role removes other versions first |
 
-The role applies the limit immediately and asserts the SMC reads it back.
+The role applies the limit immediately and asserts the SMC reads it back. It
+also sets upower's critical-battery action, below.
+
+### Critical battery: power off, don't sleep
+
+When the adapter is gone long enough to drain the capped pack, upower acts at
+`PercentageAction` (2%) with `CriticalPowerAction`, which defaults to
+`HybridSleep` on Ubuntu. On a server that's wrong both ways: a Mac that sleeps
+stays down until someone wakes it, and one whose sleep targets are masked
+refuses the request and runs flat into a hard power-off. The role sets
+`PowerOff` for a clean shutdown:
+
+| upower | Where the role writes it |
+|---|---|
+| 1.91 (Ubuntu 26.04) | drop-in `/etc/UPower/UPower.conf.d/50-critical-power-action.conf` |
+| 1.90.x (Ubuntu 24.04), no drop-in support | `CriticalPowerAction=` edited in `/etc/UPower/UPower.conf` (a conffile; apt keeps the edit) |
+
+upower only acts if `upowerd` is running. Its unit is D-Bus activated and
+ships disabled, so on a headless install nothing may start it. The role links
+it into `multi-user.target.wants` (the unit's own `WantedBy=graphical.target`
+isn't reached on a server that boots to `multi-user.target`) and starts it.
+By hand: set `CriticalPowerAction=PowerOff` in the file above, then
+`sudo ln -s /usr/lib/systemd/system/upower.service /etc/systemd/system/multi-user.target.wants/`
+and `sudo systemctl restart upower`.
 
 ## Draining a full pack (once)
 
@@ -111,6 +135,9 @@ systemctl is-active mac-battery-charge-limit                      # active
 cat /sys/class/power_supply/BAT0/charge_control_end_threshold      # pre-T2: 60
 cat /sys/bus/acpi/drivers/applesmc/*/battery_charge_limit          # T2: 60
 dkms status applesmc-next          # pre-T2: 0.1.6.1, installed, for each kernel
+cat /etc/UPower/UPower.conf /etc/UPower/UPower.conf.d/*.conf 2>/dev/null \
+  | grep ^CriticalPowerAction= | tail -n 1   # CriticalPowerAction=PowerOff (last match wins)
+systemctl is-active upower                                         # active
 ```
 
 At or near the cap the battery reports `Full` with 0 A and the Mac runs from
@@ -158,6 +185,9 @@ Macs if other laptops report batteries too.
 echo 100 | sudo tee <the attribute above>
 sudo systemctl disable --now mac-battery-charge-limit
 sudo rm /etc/systemd/system/mac-battery-charge-limit.service /usr/local/sbin/mac-battery-charge-limit.sh
+# upower back to its default action and D-Bus activation:
+sudo rm -f /etc/UPower/UPower.conf.d/50-critical-power-action.conf /etc/systemd/system/multi-user.target.wants/upower.service
+sudo sed -i 's/^CriticalPowerAction=.*/CriticalPowerAction=HybridSleep/' /etc/UPower/UPower.conf   # Ubuntu 24.04 only
 # pre-T2 only, then reboot to get the stock applesmc and sbs back:
 sudo dkms remove applesmc-next/0.1.6.1 --all
 ```

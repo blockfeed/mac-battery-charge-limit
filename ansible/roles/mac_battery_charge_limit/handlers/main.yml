@@ -3,3 +3,8 @@
 - name: Reload systemd for mac-battery-charge-limit
   ansible.builtin.systemd:
     daemon_reload: true
+
+- name: Restart upower
+  ansible.builtin.systemd:
+    name: upower
+    state: restarted
